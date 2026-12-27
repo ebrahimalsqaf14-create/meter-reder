@@ -1,0 +1,32 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>قارئ العدادات</title><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#17323f">
+<style>
+:root{--ink:#17323f;--bg:#e9eeec;--lcd:#c3d1b4;--ok:#17693f;--bad:#a3312a}
+*{box-sizing:border-box}body{margin:0 auto;max-width:520px;padding:12px;background:var(--bg);color:var(--ink);font:16px system-ui}
+h1{font-size:20px;margin:0 0 8px}button,.btn,input,select{font:inherit;padding:12px;border-radius:8px;border:1px solid var(--ink);background:#fff;color:var(--ink);width:100%;text-align:center}
+.btn{display:block}.main{background:var(--ink);color:#fff}button:disabled{opacity:.4}
+.row{display:flex;gap:8px;margin:8px 0}[hidden],input[type=file]{display:none!important}
+#cam{position:relative}video{width:100%;display:block;border-radius:8px}
+#cam i{position:absolute;inset:38% 8%;border:3px solid #fff;border-radius:6px;pointer-events:none}
+#crop{width:100%;border-radius:6px;margin:8px 0}
+#val{background:var(--lcd);font:700 38px ui-monospace,monospace;direction:ltr;letter-spacing:3px}
+#msg{padding:10px;border-radius:8px;background:#fff;margin:8px 0;font-weight:600}
+#msg.ok{background:var(--ok);color:#fff}#msg.bad{background:var(--bad);color:#fff}
+li{border-bottom:1px solid #bbc7c3;padding:6px 0}ul{padding:0;list-style:none}
+</style></head><body>
+<h1>قارئ عدادات الكهرباء</h1>
+<div id="msg" role="status">جارٍ التجهيز…</div>
+<label>رقم العداد<input id="meter" list="meters" inputmode="numeric" autocomplete="off"></label><datalist id="meters"></datalist>
+<div id="prev"></div>
+<div id="cam" hidden><video id="video" playsinline muted></video><i></i></div>
+<div class="row"><button id="live" class="main" disabled>مسح مباشر</button><button id="torch" hidden>الفلاش</button></div>
+<div class="row"><label class="btn">التقاط صورة<input type="file" accept="image/*" capture="environment"></label><label class="btn">من المعرض<input type="file" accept="image/*"></label></div>
+<canvas id="crop" hidden></canvas>
+<label>القراءة (يمكن إدخالها يدوياً)<input id="val" inputmode="decimal" autocomplete="off"></label>
+<div class="row"><button id="save" class="main">حفظ القراءة</button></div>
+<label><input type="checkbox" id="keep" style="width:auto" checked> تنزيل الصورة عند تصحيح القراءة (للتدريب)</label>
+<div class="row"><select id="prec" aria-label="الدقة"><option value="fp16">سريع (31 م.ب)</option><option value="fp32">دقة عالية (62 م.ب)</option></select></div>
+<div class="row"><button id="csv">تصدير Excel (CSV)</button><button id="undo">حذف آخر قراءة</button></div>
+<ul id="list"></ul>
+<script src="app.js"></script></body></html>
