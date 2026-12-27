@@ -1,5 +1,6 @@
 const $=id=>document.getElementById(id);
-const ORT='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+const ORT=new URL('ort/',location.href).href;
+const shot=document.createElement('canvas');shot.hidden=true;shot.style.cssText='width:100%;border-radius:8px';$('crop').before(shot);
 const HF='https://huggingface.co/majorpurple/utilvision-onnx/resolve/main/';
 let det,rec,ready=false,busy=false,stream=null,auto='',photo=null,audio;
 let data=[];try{data=JSON.parse(localStorage.readings||'[]')}catch(e){}
@@ -44,16 +45,33 @@ async function recognize(src,box,pad){
   }
   return {text,min};
 }
-async function read(src){
+async function read(src,live){
   const W=src.width,H=src.height;
   let box=await detect(src,0,0,W,H);
-  if(box.conf<.6){const b=await detect(src,W*.125,H*.125,W*.75,H*.75);if(b.conf>box.conf)box=b}
+  const look=async(x,y,w,h)=>{
+    x=Math.max(0,Math.min(x,W-w));y=Math.max(0,Math.min(y,H-h));
+    const b=await detect(src,x,y,w,h),mx=w*.01,my=h*.01;
+    if((x>0&&b.x<x+mx)||(y>0&&b.y<y+my)||(x+w<W&&b.x+b.w>x+w-mx)||(y+h<H&&b.y+b.h>y+h-my))b.conf*=.5;
+    if(b.conf>box.conf)box=b;
+  };
+  if(box.conf<.6)for(const f of live?[.5]:[.75,.5])await look(W*(1-f)/2,H*(1-f)/2,W*f,H*f);
+  if(!live)for(const f of [.5,.33])if(box.conf<.6)
+    for(let y=0;y<1;y+=f/2)for(let x=0;x<1;x+=f/2)if(box.conf<.6)await look(W*x,H*y,W*f,H*f);
+  if(box.conf>=.15){
+    const w=Math.min(W,box.w*2.5),h=Math.min(H,Math.max(box.h*5,w*.6));
+    await look(box.x+box.w/2-w/2,box.y+box.h/2-h/2,w,h);
+  }
   if(box.conf<.25)return null;
-  const a=await recognize(src,box,.02),b=await recognize(src,box,.06);
+  const a=await recognize(src,box,.02);
+  let b=a;
+  if(!live&&a.min<.98)b=await recognize(src,box,.06);
   const good=box.conf>=.5&&a.text===b.text&&Math.min(a.min,b.min)>=.9&&/^\d{3,}(\.\d+)?$/.test(a.text);
-  return {box,good,text:a.min>=b.min?a.text:b.text};
+  return {box,good,text:a.min>=b.min?a.text:b.text,min:a.min};
 }
 function showCrop(src,b){
+  shot.width=Math.min(960,src.width);shot.height=Math.round(src.height*shot.width/src.width);
+  const k=shot.width/src.width,g=shot.getContext('2d');g.drawImage(src,0,0,shot.width,shot.height);
+  g.strokeStyle='#19c463';g.lineWidth=4;g.strokeRect(b.x*k,b.y*k,b.w*k,b.h*k);shot.hidden=false;
   const c=$('crop');c.width=b.w;c.height=b.h;c.getContext('2d').drawImage(src,b.x,b.y,b.w,b.h,0,0,b.w,b.h);c.hidden=false;
 }
 const lastOf=m=>[...data].reverse().find(r=>r.m===m);
@@ -64,7 +82,7 @@ function accept(src,r){
   else{say(low?'القراءة أقل من السابقة. تأكد من رقم العداد وأعد المحاولة':'القراءة غير مؤكدة. أعد المحاولة أو صححها يدوياً','bad');sound(false)}
 }
 function fail(src){
-  photo=src;auto='';$('val').value='';$('crop').hidden=true;
+  photo=src;auto='';$('val').value='';$('crop').hidden=shot.hidden=true;
   say('لم تُقرأ الشاشة. قرّب الهاتف وحاول مرة أخرى، أو أدخل القراءة يدوياً','bad');sound(false);
 }
 document.querySelectorAll('input[type=file]').forEach(i=>i.onchange=async()=>{
@@ -90,15 +108,23 @@ $('live').onclick=async()=>{
   $('live').textContent='إيقاف المسح';$('val').value=auto='';
   let on=false;$('torch').hidden=!track.getCapabilities?.().torch;
   $('torch').onclick=()=>track.applyConstraints({advanced:[{torch:on=!on}]});
-  say('ضع شاشة العداد داخل الإطار');
-  let prev='',start=Date.now(),best=null;
+  say('ضع شاشة العداد داخل الإطار وثبّت الهاتف');
+  $('crop').hidden=shot.hidden=true;
+  const NEED=3,votes=new Map();let start=Date.now(),last=null;
   while(stream===mine){
     const c=canvas(v.videoWidth,v.videoHeight);c.getContext('2d').drawImage(v,0,0);
-    busy=true;const r=await read(c);busy=false;
+    const t=performance.now();busy=true;let r=null;
+    try{r=await read(c,true)}catch(e){busy=false;stop();return say('خطأ في القراءة: '+e.message,'bad')}
+    busy=false;
     if(stream!==mine)return;
-    if(r){best={c,r};if(r.good&&r.text===prev){stop();return accept(c,r)}prev=r.good?r.text:''}
-    if(Date.now()-start>12000){stop();if(!best)return fail(c);best.r.good=false;return accept(best.c,best.r)}
-    await new Promise(q=>setTimeout(q,50));
+    const sec=((performance.now()-t)/1000).toFixed(1);
+    if(r){last={c,r};
+      if(r.good){const o=votes.get(r.text)||{n:0,min:0};o.n++;if(r.min>o.min)Object.assign(o,{min:r.min,c,r});votes.set(r.text,o)}}
+    const [top,second]=[...votes.values()].sort((a,b)=>b.n-a.n);
+    if(top&&top.n>=NEED&&top.n>=2*(second?.n||0)){stop();return accept(top.c,top.r)}
+    say(top?`الأقرب ${top.r.text}، تطابق ${top.n} من ${NEED} (${sec} ث للإطار)`:`جارٍ البحث (${sec} ث للإطار)`);
+    if(Date.now()-start>30000){stop();const x=top||last;if(!x)return fail(c);x.r.good=false;return accept(x.c,x.r)}
+    await new Promise(q=>setTimeout(q,30));
   }
 };
 function render(){
@@ -119,7 +145,7 @@ $('save').onclick=()=>{
   data.push({m,v,t:Date.now(),manual:fixed});
   try{store()}catch(e){data.pop();return say('لم تُحفظ: ذاكرة المتصفح ممتلئة','bad')}
   if(fixed&&photo&&$('keep').checked)photo.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=`meter_${m}_${v}.jpg`;a.click()},'image/jpeg',.95);
-  photo=null;auto='';$('meter').value=$('val').value='';$('crop').hidden=true;render();say('حُفظت قراءة العداد '+m,'ok');
+  photo=null;auto='';$('meter').value=$('val').value='';$('crop').hidden=shot.hidden=true;render();say('حُفظت قراءة العداد '+m,'ok');
 };
 $('undo').onclick=()=>{if(data.length&&confirm('حذف آخر قراءة؟')){data.pop();store()}};
 $('csv').onclick=()=>{
@@ -129,12 +155,13 @@ $('csv').onclick=()=>{
 async function load(){
   ready=false;$('live').disabled=true;say('جارٍ تحميل النماذج (أول مرة تحتاج إنترنت)…');
   try{
-    if(!window.ort){await new Promise((ok,no)=>{const s=document.createElement('script');s.src=ORT+'ort.wasm.min.js';s.onload=ok;s.onerror=()=>no(new Error('مكتبة التشغيل'));document.head.append(s)});ort.env.wasm.wasmPaths=ORT;ort.env.wasm.numThreads=1}
+    if(!window.ort){await new Promise((ok,no)=>{const s=document.createElement('script');s.src=ORT+'ort.wasm.min.js';s.onload=ok;s.onerror=()=>no(new Error('مكتبة التشغيل'));document.head.append(s)});ort.env.wasm.wasmPaths=ORT;ort.env.wasm.numThreads=crossOriginIsolated&&!localStorage.nothreads?Math.min(4,navigator.hardwareConcurrency):1}
     const open=u=>ort.InferenceSession.create(HF+u,{executionProviders:['wasm']});
     det=det||await open('stage2.onnx');
     rec=null;rec=await open(`stage3_${$('prec').value}.onnx`);
-    ready=true;$('live').disabled=false;say('جاهز','ok');
-  }catch(e){say('فشل التحميل. تأكد من الإنترنت ثم أعد فتح التطبيق ('+e.message+')','bad')}
+    ready=true;$('live').disabled=false;say(`جاهز (أنوية المعالجة: ${ort.env.wasm.numThreads})`,'ok');
+  }catch(e){if(window.ort&&ort.env.wasm.numThreads>1&&!det){localStorage.nothreads=1;return location.reload()}
+    say('فشل التحميل. تأكد من الإنترنت ثم أعد فتح التطبيق ('+e.message+')','bad')}
 }
 $('prec').value=localStorage.prec||'fp16';
 $('prec').onchange=()=>{if(busy){$('prec').value=localStorage.prec||'fp16';return}stop();localStorage.prec=$('prec').value;load()};
@@ -144,5 +171,6 @@ $('prec').onchange=()=>{if(busy){$('prec').value=localStorage.prec||'fp16';retur
     await navigator.serviceWorker.register('sw.js');
     if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}));
   }
+  if(!crossOriginIsolated&&!sessionStorage.reloaded){sessionStorage.reloaded=1;return location.reload()}
   load();
 })();
