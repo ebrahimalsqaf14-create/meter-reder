@@ -1,4 +1,4 @@
-const APP='app-v3',MODELS='meter-v1',CDN='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+const APP='app-v5',MODELS='meter-v1',CDN='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
 const FILES=['./','index.html','app.js','manifest.json','icon-192.png','icon-512.png'];
 self.oninstall=e=>e.waitUntil(caches.open(APP).then(c=>c.addAll(FILES.map(f=>new Request(f,{cache:'reload'})))).then(()=>skipWaiting()));
 self.onactivate=e=>e.waitUntil(clients.claim());

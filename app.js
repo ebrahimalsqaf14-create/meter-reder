@@ -57,7 +57,7 @@ async function read(src,live){
   if(box.conf<.6)for(const f of live?[.5]:[.75,.5])await look(W*(1-f)/2,H*(1-f)/2,W*f,H*f);
   if(!live)for(const f of [.5,.33])if(box.conf<.6)
     for(let y=0;y<1;y+=f/2)for(let x=0;x<1;x+=f/2)if(box.conf<.6)await look(W*x,H*y,W*f,H*f);
-  if(box.conf>=.15){
+  if(box.conf>=.15&&box.conf<.6){
     const w=Math.min(W,box.w*2.5),h=Math.min(H,Math.max(box.h*5,w*.6));
     await look(box.x+box.w/2-w/2,box.y+box.h/2-h/2,w,h);
   }
@@ -152,15 +152,24 @@ $('csv').onclick=()=>{
   const rows=data.map(r=>`"=""${r.m}""","=""${r.v}""","${new Date(r.t).toLocaleString('en-GB')}",${r.manual?'يدوي':'تلقائي'}`);
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeffرقم العداد,القراءة,التاريخ,الإدخال\n'+rows.join('\n')],{type:'text/csv'}));a.download='readings.csv';a.click();
 };
+let gpu=false;
+const opt=document.createElement('label');opt.innerHTML='<input type="checkbox" style="width:auto"> استخدام المعالج الرسومي (أسرع)';
+$('prec').parentNode.after(opt);opt.firstChild.checked=!localStorage.nogpu;
+opt.firstChild.onchange=()=>{opt.firstChild.checked?localStorage.removeItem('nogpu'):localStorage.nogpu=1;location.reload()};
 async function load(){
   ready=false;$('live').disabled=true;say('جارٍ تحميل النماذج (أول مرة تحتاج إنترنت)…');
   try{
-    if(!window.ort){await new Promise((ok,no)=>{const s=document.createElement('script');s.src=ORT+'ort.wasm.min.js';s.onload=ok;s.onerror=()=>no(new Error('مكتبة التشغيل'));document.head.append(s)});ort.env.wasm.wasmPaths=ORT;ort.env.wasm.numThreads=crossOriginIsolated&&!localStorage.nothreads?Math.min(4,navigator.hardwareConcurrency):1}
-    const open=u=>ort.InferenceSession.create(HF+u,{executionProviders:['wasm']});
+    if(!window.ort){await new Promise((ok,no)=>{const s=document.createElement('script');s.src=ORT+'ort.webgpu.min.js';s.onload=ok;s.onerror=()=>no(new Error('مكتبة التشغيل'));document.head.append(s)});ort.env.wasm.wasmPaths=ORT;ort.env.wasm.numThreads=crossOriginIsolated&&!localStorage.nothreads?Math.min(4,navigator.hardwareConcurrency):1}
+    gpu=!localStorage.nogpu&&!!(await navigator.gpu?.requestAdapter().catch(()=>null));
+    const open=u=>ort.InferenceSession.create(HF+u,{executionProviders:gpu?['webgpu','wasm']:['wasm']});
     det=det||await open('stage2.onnx');
     rec=null;rec=await open(`stage3_${$('prec').value}.onnx`);
-    ready=true;$('live').disabled=false;say(`جاهز (أنوية المعالجة: ${ort.env.wasm.numThreads})`,'ok');
-  }catch(e){if(window.ort&&ort.env.wasm.numThreads>1&&!det){localStorage.nothreads=1;return location.reload()}
+    say('تهيئة أولى…');
+    await run(det,new ort.Tensor('float32',new Float32Array(3*640*640),[1,3,640,640]));
+    await run(rec,new ort.Tensor('float32',new Float32Array(3*96*384),[1,3,96,384]));
+    ready=true;$('live').disabled=false;say(`جاهز - الإصدار 5 (${gpu?'المعالج الرسومي':'أنوية المعالجة: '+ort.env.wasm.numThreads})`,'ok');
+  }catch(e){if(gpu){localStorage.nogpu=1;return location.reload()}
+    if(window.ort&&ort.env.wasm.numThreads>1&&!det){localStorage.nothreads=1;return location.reload()}
     say('فشل التحميل. تأكد من الإنترنت ثم أعد فتح التطبيق ('+e.message+')','bad')}
 }
 $('prec').value=localStorage.prec||'fp16';
