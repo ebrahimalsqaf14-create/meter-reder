@@ -45,28 +45,49 @@ async function recognize(src,box,pad){
   }
   return {text,min};
 }
-async function read(src,live){
-  const W=src.width,H=src.height;
-  let box=await detect(src,0,0,W,H);
-  const look=async(x,y,w,h)=>{
+function rotate(src,deg){
+  if(!deg)return src;
+  const a=deg*Math.PI/180,s=Math.abs(Math.sin(a)),k=Math.abs(Math.cos(a)),
+    c=canvas(Math.round(src.width*k+src.height*s),Math.round(src.width*s+src.height*k)),g=c.getContext('2d');
+  g.translate(c.width/2,c.height/2);g.rotate(a);g.drawImage(src,-src.width/2,-src.height/2);return c;
+}
+const score=r=>r?(r.good?10:0)+r.box.conf*r.min*(r.text.length>=4?1:.1):-1;
+async function readAt(src,live,tiles){
+  const W=src.width,H=src.height,tried=[];let best=null;
+  const det1=async(x,y,w,h)=>{
     x=Math.max(0,Math.min(x,W-w));y=Math.max(0,Math.min(y,H-h));
     const b=await detect(src,x,y,w,h),mx=w*.01,my=h*.01;
     if((x>0&&b.x<x+mx)||(y>0&&b.y<y+my)||(x+w<W&&b.x+b.w>x+w-mx)||(y+h<H&&b.y+b.h>y+h-my))b.conf*=.5;
-    if(b.conf>box.conf)box=b;
+    return b;
   };
-  if(box.conf<.6)for(const f of live?[.5]:[.75,.5])await look(W*(1-f)/2,H*(1-f)/2,W*f,H*f);
-  if(!live)for(const f of [.5,.33])if(box.conf<.6)
-    for(let y=0;y<1;y+=f/2)for(let x=0;x<1;x+=f/2)if(box.conf<.6)await look(W*x,H*y,W*f,H*f);
-  if(box.conf>=.15&&box.conf<.6){
-    const w=Math.min(W,box.w*2.5),h=Math.min(H,Math.max(box.h*5,w*.6));
-    await look(box.x+box.w/2-w/2,box.y+box.h/2-h/2,w,h);
+  const evaluate=async box=>{
+    if(box.conf<.2||box.w<8||box.h<4)return;
+    if(tried.some(t=>Math.abs(t.x-box.x)<box.w*.15&&Math.abs(t.y-box.y)<box.h*.3))return;
+    tried.push(box);
+    const a=await recognize(src,box,.02);let b=a;
+    if(!live&&a.min<.98)b=await recognize(src,box,.06);
+    const min=Math.min(a.min,b.min),good=box.conf>=.5&&a.text===b.text&&min>=.9&&/^\d{4,}(\.\d+)?$/.test(a.text);
+    const r={src,box,good,min,text:a.min>=b.min?a.text:b.text};
+    if(score(r)>score(best))best=r;
+  };
+  const zoom=async(f)=>evaluate(await det1(W*(1-f)/2,H*(1-f)/2,W*f,H*f));
+  for(const f of live?[1,.65]:[1,.7,.45]){await zoom(f);if(best?.good)return best}
+  if(tiles)for(const y of [0,.25,.5])for(const x of [0,.25,.5]){await evaluate(await det1(W*x,H*y,W*.5,H*.5));if(best?.good)return best}
+  if(!live&&best){
+    const b=best.box,w=Math.min(W,b.w*2),h=Math.min(H,Math.max(b.h*4,w*.6));
+    await evaluate(await det1(b.x+b.w/2-w/2,b.y+b.h/2-h/2,w,h));
   }
-  if(box.conf<.25)return null;
-  const a=await recognize(src,box,.02);
-  let b=a;
-  if(!live&&a.min<.98)b=await recognize(src,box,.06);
-  const good=box.conf>=.5&&a.text===b.text&&Math.min(a.min,b.min)>=.9&&/^\d{3,}(\.\d+)?$/.test(a.text);
-  return {box,good,text:a.min>=b.min?a.text:b.text,min:a.min};
+  return best;
+}
+async function read(src,live,angle=0){
+  if(live)return readAt(rotate(src,angle),true,false);
+  let best=null;
+  for(const d of [0,-10,10,-20,20,90,-90]){
+    const r=await readAt(rotate(src,d),false,d===0);
+    if(score(r)>score(best))best=r;
+    if(best?.good)break;
+  }
+  return best&&best.box.conf>=.25?best:null;
 }
 function showCrop(src,b){
   shot.width=Math.min(960,src.width);shot.height=Math.round(src.height*shot.width/src.width);
@@ -76,7 +97,7 @@ function showCrop(src,b){
 }
 const lastOf=m=>[...data].reverse().find(r=>r.m===m);
 function accept(src,r){
-  photo=src;showCrop(src,r.box);$('val').value=auto=r.text;
+  src=r.src;photo=src;showCrop(src,r.box);$('val').value=auto=r.text;
   const p=lastOf($('meter').value.trim()),low=p&&+r.text<+p.v;
   if(r.good&&!low){say('تمت القراءة. طابقها مع الصورة ثم احفظ','ok');sound(true)}
   else{say(low?'القراءة أقل من السابقة. تأكد من رقم العداد وأعد المحاولة':'القراءة غير مؤكدة. أعد المحاولة أو صححها يدوياً','bad');sound(false)}
@@ -107,22 +128,27 @@ $('live').onclick=async()=>{
   v.srcObject=mine;$('cam').hidden=false;await v.play();
   $('live').textContent='إيقاف المسح';$('val').value=auto='';
   let on=false;$('torch').hidden=!track.getCapabilities?.().torch;
+  const z=track.getCapabilities?.().zoom;
+  if(z){let el=$('zoom');if(!el){el=document.createElement('input');el.type='range';el.id='zoom';el.setAttribute('aria-label','التقريب');$('cam').append(el)}
+    el.min=z.min;el.max=Math.min(z.max,5);el.step=.1;el.value=z.min;el.oninput=()=>track.applyConstraints({advanced:[{zoom:+el.value}]})}
   $('torch').onclick=()=>track.applyConstraints({advanced:[{torch:on=!on}]});
   say('ضع شاشة العداد داخل الإطار وثبّت الهاتف');
   $('crop').hidden=shot.hidden=true;
-  const NEED=3,votes=new Map();let start=Date.now(),last=null;
+  const angles=[0,-10,10,-20,20];let ai=0;const votes=new Map();let start=Date.now(),last=null;
   while(stream===mine){
-    const c=canvas(v.videoWidth,v.videoHeight);c.getContext('2d').drawImage(v,0,0);
+    const vw=v.videoWidth,vh=v.videoHeight,c=canvas(vw*.9|0,vh*.6|0);c.getContext('2d').drawImage(v,vw*.05,vh*.2,c.width,c.height,0,0,c.width,c.height);
     const t=performance.now();busy=true;let r=null;
-    try{r=await read(c,true)}catch(e){busy=false;stop();return say('خطأ في القراءة: '+e.message,'bad')}
+    try{r=await read(c,true,angles[ai])}catch(e){busy=false;stop();return say('خطأ في القراءة: '+e.message,'bad')}
     busy=false;
     if(stream!==mine)return;
     const sec=((performance.now()-t)/1000).toFixed(1);
+    if(!r?.good)ai=(ai+1)%angles.length;
     if(r){last={c,r};
       if(r.good){const o=votes.get(r.text)||{n:0,min:0};o.n++;if(r.min>o.min)Object.assign(o,{min:r.min,c,r});votes.set(r.text,o)}}
     const [top,second]=[...votes.values()].sort((a,b)=>b.n-a.n);
-    if(top&&top.n>=NEED&&top.n>=2*(second?.n||0)){stop();return accept(top.c,top.r)}
-    say(top?`الأقرب ${top.r.text}، تطابق ${top.n} من ${NEED} (${sec} ث للإطار)`:`جارٍ البحث (${sec} ث للإطار)`);
+    const need=top&&top.min>=.98?2:3;
+    if(top&&top.n>=need&&top.n>=2*(second?.n||0)){stop();return accept(top.c,top.r)}
+    say(top?`الأقرب ${top.r.text}، تطابق ${top.n} من ${need} (${sec} ث للإطار)`:`جارٍ البحث (${sec} ث للإطار)`);
     if(Date.now()-start>30000){stop();const x=top||last;if(!x)return fail(c);x.r.good=false;return accept(x.c,x.r)}
     await new Promise(q=>setTimeout(q,30));
   }
@@ -167,7 +193,7 @@ async function load(){
     say('تهيئة أولى…');
     await run(det,new ort.Tensor('float32',new Float32Array(3*640*640),[1,3,640,640]));
     await run(rec,new ort.Tensor('float32',new Float32Array(3*96*384),[1,3,96,384]));
-    ready=true;$('live').disabled=false;say(`جاهز - الإصدار 5 (${gpu?'المعالج الرسومي':'أنوية المعالجة: '+ort.env.wasm.numThreads})`,'ok');
+    ready=true;$('live').disabled=false;say(`جاهز - الإصدار 6 (${gpu?'المعالج الرسومي':'أنوية المعالجة: '+ort.env.wasm.numThreads})`,'ok');
   }catch(e){if(gpu){localStorage.nogpu=1;return location.reload()}
     if(window.ort&&ort.env.wasm.numThreads>1&&!det){localStorage.nothreads=1;return location.reload()}
     say('فشل التحميل. تأكد من الإنترنت ثم أعد فتح التطبيق ('+e.message+')','bad')}
@@ -183,3 +209,60 @@ $('prec').onchange=()=>{if(busy){$('prec').value=localStorage.prec||'fp16';retur
   if(!crossOriginIsolated&&!sessionStorage.reloaded){sessionStorage.reloaded=1;return location.reload()}
   load();
 })();
+
+// واجهة الدفعة
+document.head.insertAdjacentHTML('beforeend','<style>#bt{display:none}body.batch #bt{display:block}body.batch>*:not(h1,#msg,#tab,#bt,script){display:none!important}progress{width:100%;height:18px}.card{background:#fff;border-radius:8px;padding:8px;margin:10px 0;border:3px solid var(--bad)}.card.ok{border-color:var(--ok)}.card img{width:100%;border-radius:4px}.card input{margin:4px 0}</style>');
+$('msg').insertAdjacentHTML('beforebegin','<div class="row" id="tab"><button id="t1">قراءة واحدة</button><button id="t2">دفعة صور</button></div>');
+document.body.insertAdjacentHTML('beforeend','<div id="bt"><label class="btn main">اختيار الصور<input id="many" type="file" accept="image/*" multiple></label><progress id="bar" value="0" max="1"></progress><div id="count"></div><div class="row"><button id="cancel">إيقاف</button><button id="clear">مسح الدفعة</button></div><div id="cards"></div><button id="export" class="main">تصدير إلى Excel</button></div>');
+let items=[],cancel=false,running=false;try{items=JSON.parse(localStorage.batch||'[]')}catch(e){}
+const keepBatch=()=>{try{localStorage.batch=JSON.stringify(items)}catch(e){say('الذاكرة ممتلئة. صدّر الدفعة الآن','bad')}};
+const shrink=(src,x,y,w,h,max)=>{const k=Math.min(1,max/w),c=canvas(Math.max(1,w*k|0),Math.max(1,h*k|0));c.getContext('2d').drawImage(src,x,y,w,h,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.7)};
+function card(it,i){
+  const d=document.createElement('div');d.className='card'+(it.ok?' ok':'');
+  d.innerHTML='<div></div><img><input placeholder="رقم العداد" inputmode="numeric" list="meters"><input placeholder="القراءة" inputmode="decimal" dir="ltr"><small></small>';
+  const [title,img,m,v,note]=d.children;
+  title.textContent=`${i+1}. ${it.name} - ${it.ok?'مؤكدة، طابقها':'تحتاج مراجعة'}`;
+  img.src=it.crop||it.thumb;img.onclick=()=>img.src=img.src===it.thumb?it.crop||it.thumb:it.thumb;
+  m.value=it.m;v.value=it.v;
+  const check=()=>{const p=lastOf(it.m);note.textContent=p&&it.v&&+it.v<+p.v?'تنبيه: أقل من القراءة السابقة '+p.v:''};
+  m.onchange=()=>{it.m=m.value.trim().replace(/"/g,'');keepBatch();check()};
+  v.onchange=()=>{it.v=v.value.trim();keepBatch();check()};
+  check();$('cards').append(d);
+}
+items.forEach(card);
+const tab=b=>{if(running&&!b)return;stop();document.body.classList.toggle('batch',b)};
+$('t1').onclick=()=>tab(false);$('t2').onclick=()=>tab(true);
+$('cancel').onclick=()=>cancel=true;
+$('clear').onclick=()=>{if(!running&&confirm('مسح كل نتائج الدفعة؟')){items=[];keepBatch();$('cards').innerHTML='';$('count').textContent='';$('bar').value=0}};
+$('many').onchange=async()=>{
+  const files=[...$('many').files];$('many').value='';
+  if(!ready||busy)return say('انتظر حتى يجهز التطبيق ثم أعد اختيار الصور','bad');
+  busy=running=true;cancel=false;$('bar').max=files.length;$('bar').value=0;
+  let lock;try{lock=await navigator.wakeLock?.request('screen')}catch(e){}
+  const start=Date.now();let n=0;
+  for(const f of files){
+    if(cancel)break;
+    $('count').textContent=`جارٍ قراءة ${n+1} من ${files.length}`+(n?`، المتبقي نحو ${Math.ceil((Date.now()-start)/n*(files.length-n)/60000)} دقيقة`:'');
+    const it={name:f.name,m:'',v:'',ok:false,thumb:'',crop:''};
+    try{
+      const bm=await createImageBitmap(f),k=Math.min(1,3000/Math.max(bm.width,bm.height)),c=canvas(bm.width*k|0,bm.height*k|0);
+      c.getContext('2d').drawImage(bm,0,0,c.width,c.height);bm.close();
+      it.thumb=shrink(c,0,0,c.width,c.height,360);
+      const r=await read(c,false);
+      if(r){const b=r.box;it.v=r.text;it.ok=r.good;it.crop=shrink(r.src,b.x,b.y,b.w,b.h,480)}
+    }catch(e){it.name+=' (تعذر فتحها)'}
+    items.push(it);card(it,items.length-1);keepBatch();$('bar').value=++n;
+  }
+  lock?.release();busy=running=false;
+  $('count').textContent=`انتهت قراءة ${n} من ${files.length}. راجع النتائج واكتب أرقام العدادات`;sound(true);
+};
+$('export').onclick=()=>{
+  if(running||!items.length)return;
+  const missing=items.filter(i=>!i.m||!i.v).length;
+  if(missing&&!confirm(`${missing} صورة بلا رقم عداد أو قراءة. هل تصدّر على أي حال؟`))return;
+  const q=t=>`"${String(t).replace(/"/g,'""')}"`,x=t=>q(`="${String(t).replace(/"/g,'')}"`);
+  const rows=items.map(i=>[x(i.m),x(i.v),q(i.name)].join(','));
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeffرقم العداد,القراءة,الصورة\n'+rows.join('\n')],{type:'text/csv'}));a.download=`readings-batch-${Date.now()}.csv`;a.click();
+  items.forEach(i=>{if(i.m&&/^\d+(\.\d+)?$/.test(i.v)&&!i.saved){data.push({m:i.m,v:i.v,t:Date.now(),manual:false});i.saved=true}});
+  keepBatch();try{store()}catch(e){}
+};
