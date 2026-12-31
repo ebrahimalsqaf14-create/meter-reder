@@ -52,25 +52,31 @@ function rotate(src,deg){
   g.translate(c.width/2,c.height/2);g.rotate(a);g.drawImage(src,-src.width/2,-src.height/2);return c;
 }
 // نفس طريقة الإصدار الأول على منطقة محددة [x,y,w,h] بنسب من الصورة
+const digits=t=>t.replace(/\D/g,'');
+const norm=t=>{const d=digits(t);return d.length>1?(Number(d)/10).toFixed(1):d};
+const seen=new WeakMap();
 async function basic(src,live,[rx,ry,rw,rh]=[0,0,1,1]){
   const W=src.width,H=src.height,x=rx*W,y=ry*H,w=rw*W,h=rh*H;
   const box=await detect(src,x,y,w,h),m=w*.01;
   if(box.conf<.25||box.w<8||box.h<4)return null;
   if((rx>0&&box.x<x+m)||(rx+rw<1&&box.x+box.w>x+w-m))return null;
-  const a=await recognize(src,box,.02),b=live?a:await recognize(src,box,.06);
-  const good=box.conf>=.5&&a.text===b.text&&Math.min(a.min,b.min)>=.9&&/^\d{4,}(\.\d+)?$/.test(a.text);
-  return {src,box,good,text:a.min>=b.min?a.text:b.text,min:a.min};
+  if(!live){const l=seen.get(src)||[];seen.set(src,l);
+    if(l.some(o=>Math.abs(o.x-box.x)<box.w*.08&&Math.abs(o.y-box.y)<box.h*.15&&Math.abs(o.w-box.w)<box.w*.15))return null;l.push(box)}
+  const a=await recognize(src,box,.02),b=live||a.min>=.98?a:await recognize(src,box,.06);
+  const good=box.conf>=.5&&digits(a.text)===digits(b.text)&&Math.min(a.min,b.min)>=.9&&digits(a.text).length>=4;
+  return {src,box,good,text:norm(a.min>=b.min?a.text:b.text),min:a.min};
 }
 async function read(src){
   let first=await basic(src,false);
   if(!first||first.box.conf<.6){const c=await basic(src,false,[.125,.125,.75,.75]);if(c&&(!first||c.box.conf>first.box.conf))first=c}
   if(first?.good)return first;
-  let spare=null;
-  const more=async(img,reg)=>{const r=await basic(img,false,reg);if(r&&r.box.conf>=.4&&!spare)spare=r;return r?.good?r:null};
+  let spare=null;const t0=performance.now(),late=()=>performance.now()-t0>6000;
+  const more=async(img,reg)=>{if(late())return null;const r=await basic(img,false,reg);if(r&&r.box.conf>=.4&&!spare)spare=r;return r?.good?r:null};
   let r;
   if(r=await more(src,[.2,.2,.6,.6]))return r;
   for(const y of [0,.25,.5])for(const x of [0,.25,.5])if(r=await more(src,[x,y,.5,.5]))return r;
-  for(const d of [-10,10,-20,20,90,-90]){
+  for(const d of [-12,12,-90,90]){
+    if(late())break;
     const t=rotate(src,d);
     if(r=await more(t,[0,0,1,1]))return r;
     if(r=await more(t,[.2,.2,.6,.6]))return r;
@@ -136,7 +142,7 @@ $('live').onclick=async()=>{
     if(r){last={c,r};
       if(r.good){const o=votes.get(r.text)||{n:0,min:0};o.n++;if(r.min>o.min)Object.assign(o,{min:r.min,c,r});votes.set(r.text,o)}}
     const [top,second]=[...votes.values()].sort((a,b)=>b.n-a.n);
-    const need=top&&top.min>=.98?2:3;
+    const need=2;
     if(top&&top.n>=need&&top.n>=2*(second?.n||0)){stop();return accept(top.c,top.r)}
     say(top?`الأقرب ${top.r.text}، تطابق ${top.n} من ${need} (${sec} ث للإطار)`:`جارٍ البحث (${sec} ث للإطار)`);
     if(Date.now()-start>30000){stop();const x=top||last;if(!x)return fail(c);x.r.good=false;return accept(x.c,x.r)}
@@ -152,7 +158,7 @@ function render(){
 $('meter').oninput=render;
 const store=()=>{localStorage.readings=JSON.stringify(data);render()};
 $('save').onclick=()=>{
-  const m=$('meter').value.trim().replace(/"/g,''),v=$('val').value.trim();
+  const m=$('meter').value.trim().replace(/"/g,''),v=$('val').value.trim().replace(/^0+(?=\d)/,'');
   if(!m)return say('اكتب رقم العداد أولاً','bad');
   if(!/^\d+(\.\d+)?$/.test(v))return say('القراءة يجب أن تكون أرقاماً إنجليزية، مثل 002284.0','bad');
   const p=lastOf(m);
@@ -183,7 +189,7 @@ async function load(){
     say('تهيئة أولى…');
     await run(det,new ort.Tensor('float32',new Float32Array(3*640*640),[1,3,640,640]));
     await run(rec,new ort.Tensor('float32',new Float32Array(3*96*384),[1,3,96,384]));
-    ready=true;$('live').disabled=false;say(`جاهز - الإصدار 7 (${gpu?'المعالج الرسومي':'أنوية المعالجة: '+ort.env.wasm.numThreads})`,'ok');
+    ready=true;$('live').disabled=false;say(`جاهز - الإصدار 8 (${gpu?'المعالج الرسومي':'أنوية المعالجة: '+ort.env.wasm.numThreads})`,'ok');
   }catch(e){if(gpu){localStorage.removeItem('gpu');return location.reload()}
     if(window.ort&&ort.env.wasm.numThreads>1&&!det){localStorage.nothreads=1;return location.reload()}
     say('فشل التحميل. تأكد من الإنترنت ثم أعد فتح التطبيق ('+e.message+')','bad')}
@@ -219,7 +225,7 @@ function editor(src,done){
   $('edok').onclick=async()=>{
     if(busy||!ready)return;busy=true;
     const box={...r,conf:1},a=await recognize(img,box,0),b=await recognize(img,box,.04);
-    busy=false;$('ed').hidden=true;done({src:img,box,good:false,text:(a.min>=b.min?a:b).text});
+    busy=false;$('ed').hidden=true;done({src:img,box,good:false,text:norm((a.min>=b.min?a:b).text)});
   };
 }
 const sampleName=(v,b)=>`train_${v}_x${b.x|0}_y${b.y|0}_w${b.w|0}_h${b.h|0}.jpg`;
@@ -251,7 +257,7 @@ function show(i){
   m.value=it.m;v.value=it.v;
   const check=()=>{const p=lastOf(it.m);note.textContent=p&&it.v&&+it.v<+p.v?'تنبيه: أقل من القراءة السابقة '+p.v:''};
   m.oninput=()=>{it.m=m.value.trim().replace(/"/g,'');keepBatch();check()};
-  v.oninput=()=>{it.v=v.value.trim();keepBatch();check()};
+  v.oninput=()=>{it.v=v.value.trim().replace(/^0+(?=\d)/,'');keepBatch();check()};
   fix.onclick=async()=>{
     const f=files.get(it.id);
     if(!f)return say('أعيد فتح التطبيق. اختر هذه الصورة من جديد لتحديدها يدوياً','bad');
@@ -284,7 +290,7 @@ $('many').onchange=async()=>{
     items.push(it);keepBatch();$('bar').value=++n;
   }
   lock?.release();busy=running=false;show(first);
-  $('count').textContent=`انتهت قراءة ${n} من ${list.length}. راجع النتائج واكتب أرقام العدادات`;sound(true);
+  $('count').textContent=`انتهت قراءة ${n} من ${list.length} خلال ${Math.round((Date.now()-start)/1000)} ثانية. راجع النتائج واكتب أرقام العدادات`;sound(true);
 };
 $('export').onclick=()=>{
   if(running||!items.length)return;
@@ -296,4 +302,23 @@ $('export').onclick=()=>{
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeffرقم العداد,القراءة,الصورة,x,y,w,h,angle\n'+rows.join('\n')],{type:'text/csv'}));a.download=`readings-batch-${Date.now()}.csv`;a.click();
   items.forEach(i=>{if(i.m&&/^\d+(\.\d+)?$/.test(i.v)&&!i.saved){data.push({m:i.m,v:i.v,t:Date.now(),manual:!!i.sample});i.saved=true}});
   keepBatch();try{store()}catch(e){}
+};
+
+const quick=document.createElement('button');quick.textContent='التقط وأنزل يدك';quick.className='main';$('cam').append(quick);
+quick.onclick=async()=>{
+  if(!stream||!ready)return;
+  const v=$('video'),shots=[];
+  for(let i=0;i<3&&stream;i++){const c=canvas(v.videoWidth,v.videoHeight);c.getContext('2d').drawImage(v,0,0);shots.push(c);await new Promise(q=>setTimeout(q,200))}
+  stop();navigator.vibrate?.(200);say('تم الالتقاط، أنزل يدك. جارٍ القراءة…');
+  while(busy)await new Promise(q=>setTimeout(q,50));
+  busy=true;
+  try{
+    let hit=null;
+    for(const c of shots){const r=await basic(c,true);if(!r?.good)continue;
+      if(hit&&hit.text===r.text){hit=r;hit.good=true;break}
+      if(!hit)hit=r;r.good=false}
+    if(!hit||!hit.good){const r=await read(shots[1]||shots[0]);if(r&&(r.good||!hit))hit=r}
+    hit?accept(hit.src,hit):fail(shots[0]);
+  }catch(e){say('خطأ في القراءة: '+e.message,'bad')}
+  busy=false;
 };
