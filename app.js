@@ -170,14 +170,8 @@ $('save').onclick=()=>{
   photo=null;auto='';$('meter').value=$('val').value='';$('crop').hidden=shot.hidden=true;render();say('حُفظت قراءة العداد '+m,'ok');
 };
 $('undo').onclick=()=>{if(data.length&&confirm('حذف آخر قراءة؟')){data.pop();store()}};
-$('csv').onclick=()=>{
-  const rows=data.map(r=>`"=""${r.m}""","=""${r.v}""","${new Date(r.t).toLocaleString('en-GB')}",${r.manual?'يدوي':'تلقائي'}`);
-  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeffرقم العداد,القراءة,التاريخ,الإدخال\n'+rows.join('\n')],{type:'text/csv'}));a.download='readings.csv';a.click();
-};
-let gpu=false;
-const opt=document.createElement('label');opt.innerHTML='<input type="checkbox" style="width:auto"> استخدام المعالج الرسومي (تجريبي، قد يغيّر الدقة)';
-$('prec').parentNode.after(opt);opt.firstChild.checked=!!localStorage.gpu;
-opt.firstChild.onchange=()=>{opt.firstChild.checked?localStorage.gpu=1:localStorage.removeItem('gpu');location.reload()};
+$('csv').textContent='تصدير Excel (xlsx)';
+$('csv').onclick=()=>exportXlsx(data);
 async function load(){
   ready=false;$('live').disabled=true;say('جارٍ تحميل النماذج (أول مرة تحتاج إنترنت)…');
   try{
@@ -189,7 +183,7 @@ async function load(){
     say('تهيئة أولى…');
     await run(det,new ort.Tensor('float32',new Float32Array(3*640*640),[1,3,640,640]));
     await run(rec,new ort.Tensor('float32',new Float32Array(3*96*384),[1,3,96,384]));
-    ready=true;$('live').disabled=false;say(`جاهز - الإصدار 8 (${gpu?'المعالج الرسومي':'أنوية المعالجة: '+ort.env.wasm.numThreads})`,'ok');
+    ready=true;$('live').disabled=false;say(`جاهز - الإصدار 9 (${gpu?'المعالج الرسومي':'أنوية المعالجة: '+ort.env.wasm.numThreads})`,'ok');
   }catch(e){if(gpu){localStorage.removeItem('gpu');return location.reload()}
     if(window.ort&&ort.env.wasm.numThreads>1&&!det){localStorage.nothreads=1;return location.reload()}
     say('فشل التحميل. تأكد من الإنترنت ثم أعد فتح التطبيق ('+e.message+')','bad')}
@@ -209,7 +203,7 @@ $('prec').onchange=()=>{if(busy){$('prec').value=localStorage.prec||'fp16';retur
 // واجهة الدفعة
 document.head.insertAdjacentHTML('beforeend','<style>#bt{display:none}body.batch #bt{display:block}body.batch>*:not(h1,#msg,#tab,#bt,#ed,script){display:none!important}progress{width:100%;height:18px}.card{background:#fff;border-radius:8px;padding:8px;border:3px solid var(--bad)}.card.ok{border-color:var(--ok)}.card img{width:100%;max-height:45vh;object-fit:contain}.card input{margin:4px 0}#ed{position:fixed;inset:0;background:var(--bg);overflow:auto;padding:10px;z-index:9}#ed canvas{width:100%;touch-action:none}</style>');
 $('msg').insertAdjacentHTML('beforebegin','<div class="row" id="tab"><button id="t1">قراءة واحدة</button><button id="t2">دفعة صور</button></div>');
-document.body.insertAdjacentHTML('beforeend','<div id="bt"><label class="btn main">اختيار الصور<input id="many" type="file" accept="image/*" multiple></label><progress id="bar" value="0" max="1"></progress><div id="count"></div><div class="row"><button id="cancel">إيقاف</button><button id="clear">مسح الدفعة</button></div><div id="cards"></div><div class="row"><button id="back">السابق</button><b id="pos"></b><button id="next">التالي</button></div><button id="export" class="main">تصدير إلى Excel</button></div><div id="ed" hidden><p>اسحب المربع فوق الأرقام فقط، واسحب الدائرة لتغيير حجمه. عدّل الميلان حتى تستوي الأرقام.</p><canvas></canvas><input id="ang" type="range" min="-90" max="90" value="0" aria-label="الميلان"><div class="row"><button id="edok" class="main">اقرأ المربع</button><button id="edno">إلغاء</button></div></div>');
+document.body.insertAdjacentHTML('beforeend','<div id="bt"><label class="btn main">اختيار الصور<input id="many" type="file" accept="image/*" multiple></label><progress id="bar" value="0" max="1"></progress><div id="count"></div><div class="row"><button id="cancel">إيقاف</button><button id="clear">مسح الدفعة</button></div><div id="cards"></div><div class="row"><button id="back">السابق</button><b id="pos"></b><button id="next">التالي</button></div><button id="export" class="main">تصدير إلى Excel (xlsx)</button></div><div id="ed" hidden><p>اسحب المربع فوق الأرقام فقط، واسحب الدائرة لتغيير حجمه. عدّل الميلان حتى تستوي الأرقام.</p><canvas></canvas><input id="ang" type="range" min="-90" max="90" value="0" aria-label="الميلان"><div class="row"><button id="edok" class="main">اقرأ المربع</button><button id="edno">إلغاء</button></div></div>');
 
 // محرر المربع اليدوي
 function editor(src,done){
@@ -292,16 +286,12 @@ $('many').onchange=async()=>{
   lock?.release();busy=running=false;show(first);
   $('count').textContent=`انتهت قراءة ${n} من ${list.length} خلال ${Math.round((Date.now()-start)/1000)} ثانية. راجع النتائج واكتب أرقام العدادات`;sound(true);
 };
-$('export').onclick=()=>{
-  if(running||!items.length)return;
-  const missing=items.filter(i=>!i.m||!i.v).length;
-  if(missing&&!confirm(`${missing} صورة بلا رقم عداد أو قراءة. هل تصدّر على أي حال؟`))return;
-  const q=t=>`"${String(t).replace(/"/g,'""')}"`,x=t=>q(`="${String(t).replace(/"/g,'')}"`);
-  // أعمدة المربع اليدوي تفيد لاحقاً في التدريب
-  const rows=items.map(i=>{const s=i.sample||{};return [x(i.m),x(i.v),q(i.name),s.x??'',s.y??'',s.w??'',s.h??'',s.angle??''].join(',')});
-  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeffرقم العداد,القراءة,الصورة,x,y,w,h,angle\n'+rows.join('\n')],{type:'text/csv'}));a.download=`readings-batch-${Date.now()}.csv`;a.click();
-  items.forEach(i=>{if(i.m&&/^\d+(\.\d+)?$/.test(i.v)&&!i.saved){data.push({m:i.m,v:i.v,t:Date.now(),manual:!!i.sample});i.saved=true}});
+$('export').onclick=async()=>{
+  if(running||!items.length||!exportXlsx(items))return;
+  items.forEach(i=>{if(rowOf(i.m)&&isNum(i.v)&&!i.saved){data.push({m:i.m,v:i.v,t:Date.now(),manual:!!i.sample});i.saved=true}});
   keepBatch();try{store()}catch(e){}
+  if($('keep').checked)for(const i of items){const x=i.sample,f=files.get(i.id);
+    if(x&&f&&i.v&&!x.done){download(rotate(await load1(f),x.angle),sampleName(i.v,x));x.done=true}}
 };
 
 const quick=document.createElement('button');quick.textContent='التقط وأنزل يدك';quick.className='main';$('cam').append(quick);
@@ -322,3 +312,38 @@ quick.onclick=async()=>{
   }catch(e){say('خطأ في القراءة: '+e.message,'bad')}
   busy=false;
 };
+
+// ملف xlsx بعمود واحد: رقم الصف = رقم العداد
+const isNum=v=>/^\d+(\.\d+)?$/.test(v);
+const rowOf=m=>{const n=Number(String(m).replace(/[٠-٩]/g,d=>d.charCodeAt(0)-1632).trim());return Number.isInteger(n)&&n>0&&n<=1048576?n:0};
+function zip(files){
+  const enc=new TextEncoder(),parts=[],dir=[];let off=0;
+  const crc=b=>{let c=~0;for(const x of b){c^=x;for(let k=0;k<8;k++)c=c>>>1^(0xEDB88320&-(c&1))}return ~c>>>0};
+  const head=(n,list)=>{const a=new Uint8Array(n),d=new DataView(a.buffer);for(const [o,v,size] of list)size===2?d.setUint16(o,v,true):d.setUint32(o,v,true);return a};
+  for(const [name,text] of files){
+    const n=enc.encode(name),b=enc.encode(text),c=crc(b);
+    parts.push(head(30,[[0,0x04034b50],[4,20,2],[14,c],[18,b.length],[22,b.length],[26,n.length,2]]),n,b);
+    dir.push(head(46,[[0,0x02014b50],[4,20,2],[6,20,2],[16,c],[20,b.length],[24,b.length],[28,n.length,2],[42,off]]),n);
+    off+=30+n.length+b.length;
+  }
+  const size=dir.reduce((a,x)=>a+x.length,0);
+  return [...parts,...dir,head(22,[[0,0x06054b50],[8,files.length,2],[10,files.length,2],[12,size],[16,off]])];
+}
+function exportXlsx(list){
+  const rows=new Map();let bad=0,dup=0;
+  for(const i of list){const n=rowOf(i.m);if(!n||!isNum(i.v)){bad++;continue}if(rows.has(n))dup++;rows.set(n,i.v)}
+  if(!rows.size){say('لا توجد قراءات لها رقم عداد صحيح','bad');return false}
+  if(list!==data&&(bad||dup)&&!confirm(`${bad} بلا رقم عداد أو قراءة صحيحة (لن تُصدَّر)، و${dup} رقم مكرر (تُعتمد الأخيرة). متابعة؟`))return false;
+  const x='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',pk='http://schemas.openxmlformats.org/',rel=pk+'officeDocument/2006/relationships',
+    main=pk+'spreadsheetml/2006/main',ct='application/vnd.openxmlformats-officedocument.spreadsheetml.';
+  const cells=[...rows].sort((a,b)=>a[0]-b[0]).map(([n,v])=>`<row r="${n}"><c r="A${n}" s="1"><v>${Number(v)}</v></c></row>`).join('');
+  const parts=zip([
+    ['[Content_Types].xml',`${x}<Types xmlns="${pk}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${ct}sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${ct}worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${ct}styles+xml"/></Types>`],
+    ['_rels/.rels',`${x}<Relationships xmlns="${pk}package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml',`${x}<workbook xmlns="${main}" xmlns:r="${rel}"><sheets><sheet name="القراءات" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels',`${x}<Relationships xmlns="${pk}package/2006/relationships"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rel}/styles" Target="styles.xml"/></Relationships>`],
+    ['xl/styles.xml',`${x}<styleSheet xmlns="${main}"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
+    ['xl/worksheets/sheet1.xml',`${x}<worksheet xmlns="${main}"><sheetData>${cells}</sheetData></worksheet>`]]);
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(parts,{type:ct+'sheet'}));a.download=`readings-${new Date().toISOString().slice(0,10)}.xlsx`;a.click();
+  return true;
+}
